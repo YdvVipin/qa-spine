@@ -229,6 +229,30 @@ test('the inspector still listens on loopback only', async (t) => {
   assert.equal((s.address() as AddressInfo).address, '127.0.0.1');
 });
 
+test('the UI uses plain-English labels in the provenance panel and chain lanes', async (t) => {
+  const api = await serve(new TraceStore(':memory:'), t);
+  const app = await (await api('/app.js')).text();
+
+  // New provenance panel heading and labels
+  assert.ok(app.includes("'Where this came from'"), 'provenance heading is plain English');
+  assert.ok(app.includes("'Who or what made this record, and who approved it.'"), 'provenance subheading present');
+  assert.ok(app.includes("'Made by'"), 'producer label is plain English');
+  assert.ok(app.includes("'AI model'"), 'model label is plain English');
+  assert.ok(app.includes("'Fingerprint of the input'"), 'input digest label is plain English');
+  assert.ok(app.includes("'Recorded'"), 'created label is plain English');
+  assert.ok(app.includes("'Record id'"), 'id label is plain English');
+
+  // Old bare labels must not appear as display strings
+  assert.ok(!app.includes("h('h2', {}, 'provenance')"), 'bare provenance heading gone');
+  assert.ok(!app.includes("h('dt', {}, 'input digest')"), 'bare input digest label gone');
+
+  // Chain lane plain-English labels
+  assert.ok(app.includes("'Requirements'"), 'requirement lane label');
+  assert.ok(app.includes("'Issues found'"), 'finding lane label');
+  assert.ok(app.includes("'Test results'"), 'test_run lane label');
+  assert.ok(app.includes("'Release decisions'"), 'verdict lane label');
+});
+
 test('the UI ships the runs view', async (t) => {
   const api = await serve(new TraceStore(':memory:'), t);
   const app = await (await api('/app.js')).text();

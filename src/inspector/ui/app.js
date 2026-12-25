@@ -2,6 +2,18 @@
 // innerHTML because everything rendered here is model output or requirement text.
 
 const TYPES = ['requirement', 'finding', 'answer', 'test_case', 'test_run', 'defect', 'verdict', 'audit', 'fixture', 'retraction'];
+const LANE_LABELS = {
+  requirement: 'Requirements',
+  finding: 'Issues found',
+  answer: 'Responses',
+  test_case: 'Planned tests',
+  test_run: 'Test results',
+  defect: 'Defects',
+  verdict: 'Release decisions',
+  audit: 'Quality checks',
+  fixture: 'Test setup',
+  retraction: 'Withdrawals',
+};
 const RELATION_COLOUR = {
   derived_from: '#7aa2f7',
   tests: '#7dcfff',
@@ -130,23 +142,24 @@ function provenancePanel(a) {
   return h(
     'section',
     { className: 'panel' },
-    h('h2', {}, 'provenance'),
+    h('h2', {}, 'Where this came from'),
+    h('p', { className: 'said' }, 'Who or what made this record, and who approved it.'),
     h(
       'dl',
       {},
-      h('dt', {}, 'producer'),
+      h('dt', {}, 'Made by'),
       h('dd', { className: 'producer-' + p.producer }, p.producer),
-      h('dt', {}, 'model'),
+      h('dt', {}, 'AI model'),
       h('dd', {}, p.model ?? '—'),
-      h('dt', {}, 'prompt version'),
+      h('dt', {}, 'Prompt version'),
       h('dd', {}, p.promptVersion ?? '—'),
-      h('dt', {}, 'input digest'),
+      h('dt', {}, 'Fingerprint of the input'),
       h('dd', {}, p.inputDigest ?? '—'),
-      h('dt', {}, 'approved by'),
+      h('dt', {}, 'Approved by'),
       h('dd', {}, p.approvedBy ? `${p.approvedBy} @ ${p.approvedAt ?? '?'}` : 'not approved'),
-      h('dt', {}, 'created'),
+      h('dt', {}, 'Recorded'),
       h('dd', {}, ago(a.createdAt)),
-      h('dt', {}, 'id'),
+      h('dt', {}, 'Record id'),
       h('dd', {}, a.id),
     ),
   );
@@ -347,7 +360,7 @@ async function chainView(id) {
       h(
         'div',
         { className: 'lane' },
-        h('h3', {}, lane.type.replace('_', ' ')),
+        h('h3', {}, LANE_LABELS[lane.type] ?? lane.type.replace('_', ' ')),
         lane.items.map((n) => {
           const withdrawn = chain.retracted?.[n.id];
           // A withdrawn answer resolves nothing, so its question shows as unresolved again.
