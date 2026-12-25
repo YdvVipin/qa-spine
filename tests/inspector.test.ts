@@ -1,11 +1,12 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
-import { TraceStore } from '../src/trace/store.ts';
+import { TraceStore, recordRequirement } from '../src/trace/store.ts';
 import { createInspector, startInspector } from '../src/inspector/server.ts';
 import { reviewExport } from '../src/server.ts';
 import { ingestJunit } from '../src/junit.ts';
 import { recordRetraction } from '../src/retract.ts';
+import { releaseView, decideRelease } from '../src/release-view.ts';
 
 const ai = { producer: 'ai' as const, model: 'claude-opus-5', promptVersion: 'sha256:abc' };
 
@@ -452,4 +453,91 @@ test('overview placement: overview appears before the artifact list, evidence na
   for (const route of ["'#/audit'", "'#/readiness'", "'#/runs'"]) {
     assert.ok(app.includes(route), `${route} still routed`);
   }
+});
+
+
+// ---------------------------------------------------------------- overview: review follow-ups
+
+test('overview contents shows the current version of a replaced requirement, not the old title', () => {
+  const store = new TraceStore(':memory:');
+  recordRequirement(store, { type: 'requirement', sourceRef: 'QA-1', content: { text: 'Old title for tax.' }, provenance: { producer: 'human' } });
+  recordRequirement(store, { type: 'requirement', sourceRef: 'QA-1', content: { text: 'New title: tax is shown at checkout.' }, provenance: { producer: 'human' } });
+  ingestJunit(store, { reports: [{ file: 'r.xml', xml: junit(['QA-1 total has tax', null]) }], runRef: 'ci/1' });
+  decideRelease(store, { release: 'versions', action: 'ship', name: 'Alice', reason: 'All passed.', changed: ['QA-1'] });
+  const view = releaseView(store, { release: 'versions' });
+  const qa1 = view.contents.filter((c) => c.story === 'QA-1');
+  assert.equal(qa1.length, 1, 'one entry per story');
+  assert.ok(qa1[0].title.startsWith('New title'), 'current title wins, got: ' + qa1[0].title);
+});
+
+test('"Passed when checked again" ignores failures from another build', () => {
+  const store = new TraceStore(':memory:');
+  store.record({ type: 'requirement', sourceRef: 'QA-1', content: { text: 'Tax shown.' }, provenance: { producer: 'human' } });
+  ingestJunit(store, { reports: [{ file: 'a.xml', xml: junit(['QA-1 total has tax', 'tax missing']) }], runRef: 'ci/1', commit: 'old111' });
+  ingestJunit(store, { reports: [{ file: 'b.xml', xml: junit(['QA-1 total has tax', null]) }], runRef: 'ci/2', commit: 'new222' });
+  const onNew = releaseView(store, { release: 'builds', changed: ['QA-1'], commit: 'new222' });
+  assert.ok(!onNew.issues.some((i) => i.status === 'Passed when checked again'), 'failure on old111 is not this build history');
+  const anywhere = releaseView(store, { release: 'builds', changed: ['QA-1'] });
+  assert.ok(anywhere.issues.some((i) => i.status === 'Passed when checked again'), 'without a build filter the earlier failure still shows');
+});
+
+test('"Passed when checked again" keeps the bug recorded on the earlier failure', () => {
+  const store = new TraceStore(':memory:');
+  const qa = store.record({ type: 'requirement', sourceRef: 'QA-2', content: { text: 'Refunds post.' }, provenance: { producer: 'human' } });
+  const tc = store.record({ type: 'test_case', content: { name: 'refund test' }, provenance: { producer: 'human' }, links: [{ to: qa.id, relation: 'covers' }] });
+  store.record({ type: 'test_run', content: { status: 'failed', defect: { key: 'BUG-7', state: 'open' } }, provenance: { producer: 'human', approvedBy: 'priya' }, links: [{ to: tc.id, relation: 'verifies' }] });
+  store.record({ type: 'test_run', content: { status: 'passed' }, provenance: { producer: 'human', approvedBy: 'priya' }, links: [{ to: tc.id, relation: 'verifies' }] });
+  const view = releaseView(store, { release: 'bugs', changed: ['QA-2'] });
+  const again = view.issues.find((i) => i.status === 'Passed when checked again');
+  assert.ok(again, 'recheck listed');
+  assert.equal(again.bug, 'BUG-7', 'bug kept');
+  assert.equal(again.bugState, 'open', 'bug state kept');
+
+  const store2 = new TraceStore(':memory:');
+  const qa2 = store2.record({ type: 'requirement', sourceRef: 'QA-3', content: { text: 'Refunds post.' }, provenance: { producer: 'human' } });
+  const tc2 = store2.record({ type: 'test_case', content: { name: 'refund test' }, provenance: { producer: 'human' }, links: [{ to: qa2.id, relation: 'covers' }] });
+  store2.record({ type: 'test_run', content: { status: 'failed', defect: { key: 'BUG-8' } }, provenance: { producer: 'human', approvedBy: 'priya' }, links: [{ to: tc2.id, relation: 'verifies' }] });
+  store2.record({ type: 'test_run', content: { status: 'passed' }, provenance: { producer: 'human', approvedBy: 'priya' }, links: [{ to: tc2.id, relation: 'verifies' }] });
+  const again2 = releaseView(store2, { release: 'bugs2', changed: ['QA-3'] }).issues.find((i) => i.status === 'Passed when checked again');
+  assert.equal(again2?.bug, 'BUG-8');
+  assert.equal(again2?.bugState, 'Bug status not recorded');
+});
+
+test('the home overview renders contents, issues, and the recorded reason and bugs without expanding anything', async () => {
+  const src = await (await import('node:fs/promises')).readFile(new URL('../src/inspector/ui/app.js', import.meta.url), 'utf8');
+  const start = src.indexOf('function overviewSection(data)');
+  const end = src.indexOf('\n}\n', start) + 3;
+  assert.ok(start > 0 && end > start, 'overviewSection found');
+
+  // Minimal DOM so the real overviewSection can render in Node.
+  class El {
+    constructor(tag) { this.tagName = tag; this.children = []; this.attrs = {}; this.nodeType = 1; }
+    append(...kids) { for (const k of kids) this.children.push(k); }
+    set className(v) { this.attrs.class = v; }
+    set open(v) { this.attrs.open = v; }
+    get text() { return (this._text ?? '') + this.children.map((c) => (typeof c === 'string' ? c : c.text ?? '')).join(''); }
+  }
+  const document = { createElement: (t) => new El(t), createTextNode: (s) => ({ nodeType: 3, text: String(s) }) };
+  const h = (tag, props = {}, ...kids) => {
+    const node = Object.assign(document.createElement(tag), props);
+    for (const kid of kids.flat()) if (kid != null) node.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+    return node;
+  };
+  const section = new Function('h', src.slice(start, end) + '; return overviewSection;')(h);
+  const root = section({
+    release: 'r1', decision: 'HOLD', summary: 'Not ready: 1 test failed',
+    contents: [{ story: 'QA-1', title: 'Tax shown.' }],
+    issues: [{ story: 'QA-1', desc: 'tax test', status: 'Still failing', bug: 'BUG-1', bugState: 'open', evidenceId: null }],
+    missing: [],
+    decided: { headline: 'Shipped anyway', when: '2026-12-20T10:00:00Z', changedSince: 0, reason: 'Known issue, fix scheduled.', by: 'Alice', defects: ['BUG-1'] },
+  });
+  const details = [];
+  const walk = (n) => { if (n && n.tagName === 'details') details.push(n); for (const c of n?.children ?? []) if (typeof c !== 'string') walk(c); };
+  walk(root);
+  const byLabel = (label) => details.find((d) => d.text.includes(label));
+  assert.equal(byLabel("What's in this release")?.attrs.open, true, 'contents visible at a glance');
+  assert.equal(byLabel('Issues found')?.attrs.open, true, 'issue statuses visible at a glance');
+  assert.ok(root.text.includes('Known issue, fix scheduled.'), 'recorded reason shown');
+  assert.ok(root.text.includes('Bugs accepted: BUG-1'), 'accepted bugs shown');
+  assert.ok(root.text.includes('by Alice'), 'who decided shown');
 });

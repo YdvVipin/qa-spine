@@ -89,10 +89,13 @@ function overviewSection(data) {
         `Recorded decision (${new Date(data.decided.when).toLocaleDateString()}): ${data.decided.headline}`,
         data.decided.changedSince
           ? ` · ${data.decided.changedSince} result${data.decided.changedSince === 1 ? '' : 's'} changed since`
-          : ' · nothing changed since')
+          : ' · nothing changed since',
+        data.decided.reason ? ` · Reason: “${data.decided.reason}”` : '',
+        data.decided.by ? ` · by ${data.decided.by}` : '',
+        Array.isArray(data.decided.defects) && data.decided.defects.length ? ` · Bugs accepted: ${data.decided.defects.join(', ')}` : '')
     : null;
 
-  const storiesEl = h('details', { className: 'overview-details' },
+  const storiesEl = h('details', { className: 'overview-details', open: true },
     h('summary', {}, `What's in this release (${storyMap.size} ${storyMap.size === 1 ? 'story' : 'stories'})`),
     storyMap.size
       ? h('ul', {},
@@ -109,7 +112,7 @@ function overviewSection(data) {
     : 'overview-issue';
 
   const issuesEl = issues.length
-    ? h('details', { className: 'overview-details' },
+    ? h('details', { className: 'overview-details', open: true },
         h('summary', {}, `Issues found (${issues.length})`),
         h('ul', {},
           issues.map((i) =>

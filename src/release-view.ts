@@ -162,6 +162,8 @@ export function releaseView(store: TraceStore, input: { release: string } & Part
   for (const id of g.matched.requirements) {
     const r = store.get(id);
     if (!r) continue;
+    // A replaced requirement version keeps its old title; only the current version speaks for the story.
+    if (store.linkedFrom(r.id, 'supersedes', 'requirement').some((n) => !store.isRetracted(n.id))) continue;
     const s = r.sourceRef ?? id;
     if (seenStories.has(s)) continue;
     seenStories.add(s);
@@ -201,12 +203,19 @@ export function releaseView(store: TraceStore, input: { release: string } & Part
 
   // Passed when checked again: passing tests that have a historical failure
   for (const p of g.passing) {
-    const runs = store.linkedFrom(p.testCaseId, 'verifies', 'test_run');
-    if (runs.some((r) => FAIL_SET.has(String(r.content.status)))) {
+    // Only failures on the build this release is about count; a failure on another commit or
+    // environment is not part of this release's history.
+    const runs = store
+      .linkedFrom(p.testCaseId, 'verifies', 'test_run')
+      .filter((r) => (!scope.commit || r.content.commit === scope.commit) && (!scope.environment || r.content.environment === scope.environment));
+    const earlierFailures = runs.filter((r) => FAIL_SET.has(String(r.content.status)));
+    if (earlierFailures.length) {
+      // Keep the bug recorded on the earlier failure (or on the passing recheck) instead of dropping it.
+      const bug = earlierFailures.map((r) => defectOf(r)).find(Boolean) ?? defectOf(p.testRunId ? store.get(p.testRunId) : undefined);
       issues.push({
         story: storyOf(p.requirementId), title: title(req(p.requirementId)),
         desc: p.name, status: 'Passed when checked again',
-        bug: null, bugState: null, evidenceId: p.testRunId,
+        bug: bug?.key ?? null, bugState: bug ? (bug.state ?? 'Bug status not recorded') : null, evidenceId: p.testRunId,
       });
     }
   }
