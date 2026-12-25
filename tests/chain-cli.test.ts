@@ -89,4 +89,9 @@ test('verify default output names the problem in plain English on a tampered sto
   assert.doesNotMatch(out, /^\{/, 'default output must not be raw JSON');
   assert.match(out, /Store integrity check failed/);
   assert.match(out, new RegExp(req.id));
+  // Explanation must appear before the internal reference (id in brackets)
+  const explanationIdx = out.indexOf('changed after it was recorded');
+  const refIdx = out.indexOf(req.id);
+  assert.ok(explanationIdx >= 0, 'explanation sentence must appear in output');
+  assert.ok(explanationIdx < refIdx, 'explanation must appear before internal reference');
 }));

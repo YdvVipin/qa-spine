@@ -987,7 +987,7 @@ export async function main(): Promise<void> {
             console.log(`Store integrity check failed — ${n} problem${n === 1 ? '' : 's'} found.`);
             console.log('');
             for (const p of result.problems) {
-              console.log(`- ${p.ref}: ${p.problem}`);
+              console.log(`- ${p.problem} [${p.ref}]`);
             }
           }
           if (result.head) console.log(`Head: ${result.head}`);

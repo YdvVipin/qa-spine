@@ -162,7 +162,9 @@ edge written through qa-spine is also **hash-chained**: `sha256(previous hash + 
 stored)`. `qa-spine verify` recomputes the chain and exits 1 on a row changed after it was
 recorded, a row deleted, or a row added straight into SQLite; 0 when intact; 2 when there is
 no store. The GitHub Action runs it before the gate. Rows written by a qa-spine from before the
-chain are counted as `legacy`, never as tampering, so upgrading cannot turn a build red.
+chain are counted as `legacy`, never as tampering, so upgrading cannot turn a build red. The
+default output is plain English (explanation first, internal reference in brackets); scripts that
+parsed the previous JSON default should migrate to `qa-spine verify --json`.
 
 The limit is stated rather than hidden: nothing anchors the chain outside the file, so someone
 who understands it can rewrite a row and recompute every hash after it, or wipe the chain and
