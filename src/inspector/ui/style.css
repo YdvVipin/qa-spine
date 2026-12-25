@@ -271,3 +271,5 @@ tr.run-skipped td { color: var(--dim); }
 .overview-details ul { margin: 0.4rem 0 0 1.1rem; padding: 0; list-style: disc; }
 .overview-details li { margin: 0.15rem 0; font-size: 13px; }
 .overview-issue { color: var(--bad); }
+.overview-resolved { color: var(--good); }
+.overview-evidence { color: var(--dim); font-size: 11px; }

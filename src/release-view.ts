@@ -17,6 +17,18 @@ export class ReleaseNotFound extends Error {}
 
 export type ReleaseScope = { changed: string[]; commit?: string; environment?: string };
 
+export type IssueStatus = 'Still failing' | 'Question unanswered' | 'Question answered' | 'Passed when checked again';
+
+export type ReleaseIssue = {
+  story: string;
+  title: string;
+  desc: string;
+  status: IssueStatus;
+  bug: string | null;
+  bugState: string | null;
+  evidenceId: string | null;
+};
+
 export type ReleaseView = {
   release: string;
   scope: ReleaseScope & { source: 'link' | 'decision' };
@@ -26,6 +38,10 @@ export type ReleaseView = {
   tone: Tone;
   /** The headline with what lies behind it, e.g. "Not ready: 2 tests failed". */
   summary: string;
+  /** Every requirement in scope plus unmatched references, deduplicated by story. */
+  contents: { story: string; title: string }[];
+  /** All issues found, current and resolved, with their statuses. Missing checks are separate. */
+  issues: ReleaseIssue[];
   passed: { story: string; title: string; test: string; when: string; by: string }[];
   failed: { story: string; title: string; what: string; when: string; bug: string | null; by: string | null }[];
   missing: { story: string; title: string; what: string }[];
@@ -140,6 +156,81 @@ export function releaseView(store: TraceStore, input: { release: string } & Part
             .join(' and ')
         : plural(new Set(missing.map((m) => m.story)).size, 'story has no evidence', 'stories have no evidence');
 
+  // --- contents: every requirement in scope + all unmatched refs, deduplicated by story ---
+  const contents: ReleaseView['contents'] = [];
+  const seenStories = new Set<string>();
+  for (const id of g.matched.requirements) {
+    const r = store.get(id);
+    if (!r) continue;
+    const s = r.sourceRef ?? id;
+    if (seenStories.has(s)) continue;
+    seenStories.add(s);
+    contents.push({ story: s, title: title(r) });
+  }
+  const matchedRefs = new Set(g.matched.requirements.map((id) => store.get(id)?.sourceRef).filter(Boolean));
+  for (const ref of g.changed) {
+    if (!matchedRefs.has(ref) && !seenStories.has(ref)) {
+      seenStories.add(ref);
+      contents.push({ story: ref, title: '' });
+    }
+  }
+
+  // --- issues: current + historical, with transition statuses ---
+  const FAIL_SET = new Set(['failed', 'error']);
+  const issues: ReleaseIssue[] = [];
+
+  // Still-failing tests
+  for (const f of g.failingTests) {
+    const run = store.get(f.testRunId);
+    const bug = defectOf(run);
+    issues.push({
+      story: storyOf(f.requirementId), title: title(req(f.requirementId)),
+      desc: f.name, status: 'Still failing',
+      bug: bug?.key ?? null, bugState: bug?.state ?? null, evidenceId: f.testRunId,
+    });
+  }
+
+  // Unanswered questions
+  for (const q of g.signals) {
+    issues.push({
+      story: q.sourceRef ?? storyOf(q.requirementId), title: title(req(q.requirementId)),
+      desc: `Question: ${String(q.question)}`, status: 'Question unanswered',
+      bug: null, bugState: null, evidenceId: q.findingId,
+    });
+  }
+
+  // Passed when checked again: passing tests that have a historical failure
+  for (const p of g.passing) {
+    const runs = store.linkedFrom(p.testCaseId, 'verifies', 'test_run');
+    if (runs.some((r) => FAIL_SET.has(String(r.content.status)))) {
+      issues.push({
+        story: storyOf(p.requirementId), title: title(req(p.requirementId)),
+        desc: p.name, status: 'Passed when checked again',
+        bug: null, bugState: null, evidenceId: p.testRunId,
+      });
+    }
+  }
+
+  // Question answered: resolved findings on matched requirements
+  const openFindingIds = new Set(g.signals.map((s) => s.findingId));
+  const seenFindings = new Set<string>();
+  for (const reqId of g.matched.requirements) {
+    const r = store.get(reqId);
+    if (!r) continue;
+    for (const f of store.linkedFrom(reqId, 'derived_from', 'finding')) {
+      if (store.isRetracted(f.id) || openFindingIds.has(f.id) || seenFindings.has(f.id)) continue;
+      seenFindings.add(f.id);
+      const resolvers = store.edgesTo(f.id).filter((e) => e.relation === 'supersedes' && !store.isRetracted(e.fromArtifactId));
+      if (resolvers.length && f.content.question) {
+        issues.push({
+          story: r.sourceRef ?? reqId, title: title(r),
+          desc: `Question: ${String(f.content.question)}`, status: 'Question answered',
+          bug: null, bugState: null, evidenceId: resolvers[0].fromArtifactId,
+        });
+      }
+    }
+  }
+
   let decided: ReleaseView['decided'] = null;
   if (verdict) {
     const c = verdict.content as Record<string, any>;
@@ -173,6 +264,8 @@ export function releaseView(store: TraceStore, input: { release: string } & Part
     headline: words.headline,
     tone: words.tone,
     summary: `${words.headline}: ${detail}`,
+    contents,
+    issues,
     passed,
     failed,
     missing,

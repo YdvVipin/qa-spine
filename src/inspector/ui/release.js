@@ -64,6 +64,40 @@ function decide(view) {
 </section>`;
 }
 
+function overview(view) {
+  const contents = view.contents ?? [];
+  const issues = view.issues ?? [];
+  const missing = view.missing ?? [];
+
+  const contentsHtml = contents.length
+    ? `<details class="overview-details" open>
+  <summary>What's in this release (${contents.length} ${contents.length === 1 ? 'story' : 'stories'})</summary>
+  <ul>${contents.map((c) => `<li><strong>${esc(c.story)}</strong>${c.title ? ` <span class="title">${esc(c.title)}</span>` : ''}</li>`).join('')}</ul>
+</details>`
+    : '<p class="empty">No stories in scope.</p>';
+
+  const issueClass = (status) =>
+    status === 'Passed when checked again' || status === 'Question answered' ? 'overview-resolved' : 'overview-issue';
+
+  const issuesHtml = issues.length
+    ? `<details class="overview-details" open>
+  <summary>Issues found (${issues.length})</summary>
+  <ul>${issues.map((i) =>
+    `<li><strong>${esc(i.story)}</strong> — ${esc(i.desc)}${i.bug ? ` (bug ${esc(i.bug)}${i.bugState ? `, ${esc(i.bugState)}` : ''})` : ''} · <span class="${issueClass(i.status)}">${esc(i.status)}</span>${i.evidenceId ? ` <a href="/#/a/${encodeURIComponent(i.evidenceId)}" class="overview-evidence">evidence</a>` : ''}</li>`
+  ).join('')}</ul>
+</details>`
+    : '<p class="overview-clear">No issues found.</p>';
+
+  const missingHtml = missing.length
+    ? `<details class="overview-details">
+  <summary>Missing checks (${missing.length})</summary>
+  <ul>${missing.map((m) => `<li><strong>${esc(m.story)}</strong> — ${esc(m.what)}</li>`).join('')}</ul>
+</details>`
+    : '';
+
+  return `${contentsHtml}${issuesHtml}${missingHtml}`;
+}
+
 export function renderRelease(view) {
   const failed = list(
     'Failed',
@@ -85,6 +119,7 @@ export function renderRelease(view) {
   <h1 class="headline">${esc(view.decided ? view.decided.headline : view.summary)}</h1>
   ${view.decided ? `<p class="today">The evidence today: ${esc(view.summary)}</p>` : ''}
   ${banner(view.decided)}
+  ${overview(view)}
   ${failed}
   ${missing}
   ${passed}

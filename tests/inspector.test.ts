@@ -297,9 +297,11 @@ test('GET /api/overview with Not ready shows failing release', async (t) => {
 
   const body = await (await api('/api/overview')).json();
   assert.equal(body.release, 'shop-2.0');
-  // After ship_anyway the evidence still shows QA-2 failing
-  assert.ok(['HOLD', 'SHIP', 'UNKNOWN'].includes(body.decision));
+  // After ship_anyway the evidence still shows QA-2 failing — must be HOLD, not SHIP
+  assert.equal(body.decision, 'HOLD');
   assert.ok(Array.isArray(body.passed));
+  assert.ok(Array.isArray(body.issues), 'issues array present');
+  assert.ok(body.issues.some((i: any) => i.status === 'Still failing'), 'failing issue visible');
 });
 
 test('the UI ships the overview endpoint and styles', async (t) => {
@@ -307,5 +309,147 @@ test('the UI ships the overview endpoint and styles', async (t) => {
   const app = await (await api('/app.js')).text();
   assert.ok(app.includes("'/api/overview'"), 'app.js fetches /api/overview');
   assert.ok(app.includes('overviewSection'), 'app.js defines overviewSection');
-  assert.ok((await (await api('/style.css')).text()).includes('.overview'), 'style.css has .overview');
+  const css = await (await api('/style.css')).text();
+  assert.ok(css.includes('.overview'), 'style.css has .overview');
+  assert.ok(css.includes('.overview-resolved'), 'style.css has .overview-resolved');
+  assert.ok(css.includes('.overview-evidence'), 'style.css has .overview-evidence');
+});
+
+// ---------------------------------------------------------------- overview: contents & issues
+
+test('overview contents lists all requirements in scope, not just those with test outcomes', async (t) => {
+  const store = new TraceStore(':memory:');
+  store.record({ type: 'requirement', sourceRef: 'QA-1', content: { text: 'Tax shown.' }, provenance: { producer: 'human' } });
+  store.record({ type: 'requirement', sourceRef: 'QA-2', content: { text: 'Refunds post.' }, provenance: { producer: 'human' } });
+  ingestJunit(store, { reports: [{ file: 'r.xml', xml: junit(['QA-1 total has tax', null]) }], runRef: 'ci/1' });
+  const api = await serve(store, t);
+  await decide(api, { release: 'r1', changed: ['QA-1', 'QA-2'], action: 'hold', name: 'Alice' });
+  const body = await (await api('/api/overview')).json();
+  const stories = body.contents.map((c: any) => c.story);
+  assert.ok(stories.includes('QA-1'), 'QA-1 in contents');
+  assert.ok(stories.includes('QA-2'), 'QA-2 in contents');
+});
+
+test('overview contents includes unmatched refs', async (t) => {
+  const store = new TraceStore(':memory:');
+  store.record({ type: 'requirement', sourceRef: 'QA-1', content: { text: 'Tax shown.' }, provenance: { producer: 'human' } });
+  ingestJunit(store, { reports: [{ file: 'r.xml', xml: junit(['QA-1 total has tax', null]) }], runRef: 'ci/1' });
+  const api = await serve(store, t);
+  await decide(api, { release: 'r1', changed: ['QA-1', 'UNMATCHED-1'], action: 'hold', name: 'Alice' });
+  const body = await (await api('/api/overview')).json();
+  const stories = body.contents.map((c: any) => c.story);
+  assert.ok(stories.includes('UNMATCHED-1'), 'unmatched ref in contents');
+});
+
+test('a qualifying pass shows "Passed when checked again", not empty issues', async (t) => {
+  const store = new TraceStore(':memory:');
+  store.record({ type: 'requirement', sourceRef: 'QA-1', content: { text: 'Tax shown.' }, provenance: { producer: 'human' } });
+  // First: failure
+  ingestJunit(store, { reports: [{ file: 'r.xml', xml: junit(['QA-1 total has tax', 'tax missing']) }], runRef: 'ci/1' });
+  const api = await serve(store, t);
+  await decide(api, { release: 'fail-first', changed: ['QA-1'], action: 'hold', name: 'Alice' });
+  // Then: pass
+  ingestJunit(store, { reports: [{ file: 'r2.xml', xml: junit(['QA-1 total has tax', null]) }], runRef: 'ci/2' });
+  const body = await (await api('/api/overview')).json();
+  assert.equal(body.decision, 'SHIP');
+  assert.ok(body.issues.some((i: any) => i.status === 'Passed when checked again'), 'historical failure visible');
+  assert.ok(!body.issues.some((i: any) => i.status === 'Still failing'), 'not marked as still failing');
+});
+
+test('an answered question shows "Question answered", not empty issues', async (t) => {
+  const store = new TraceStore(':memory:');
+  const qa = store.record({ type: 'requirement', sourceRef: 'QA-5', content: { text: 'Checkout is fast.' }, provenance: { producer: 'human' } });
+  const finding = store.record({
+    type: 'finding', sourceRef: 'QA-5',
+    content: { category: 'vague', quote: 'fast', question: 'How fast?', confidence: 'high' },
+    provenance: { producer: 'ai', model: 'm', promptVersion: 'v1' },
+    links: [{ to: qa.id, relation: 'derived_from' }],
+  });
+  // Record a test so the release can be decided
+  ingestJunit(store, { reports: [{ file: 'r.xml', xml: junit(['QA-5 checkout speed', null]) }], runRef: 'ci/1' });
+  const api = await serve(store, t);
+  // Hold because of open question
+  await decide(api, { release: 'q-release', changed: ['QA-5'], action: 'hold', name: 'Alice' });
+  // Answer the question
+  store.record({
+    type: 'answer', content: { text: '2 seconds' }, provenance: { producer: 'human' },
+    links: [{ to: finding.id, relation: 'supersedes' }],
+  });
+  const body = await (await api('/api/overview')).json();
+  assert.ok(body.issues.some((i: any) => i.status === 'Question answered'), 'answered question visible');
+  assert.ok(!body.issues.some((i: any) => i.status === 'Question unanswered'), 'not marked as unanswered');
+});
+
+test('overview distinguishes unanswered questions from failing tests', async (t) => {
+  const store = new TraceStore(':memory:');
+  const qa1 = store.record({ type: 'requirement', sourceRef: 'QA-1', content: { text: 'Tax shown.' }, provenance: { producer: 'human' } });
+  const qa5 = store.record({ type: 'requirement', sourceRef: 'QA-5', content: { text: 'Checkout is fast.' }, provenance: { producer: 'human' } });
+  // QA-1: failing test
+  const tc1 = store.record({ type: 'test_case', content: { name: 'tax test' }, provenance: { producer: 'human' }, links: [{ to: qa1.id, relation: 'covers' }] });
+  store.record({ type: 'test_run', content: { status: 'failed' }, provenance: { producer: 'human', approvedBy: 'alice' }, links: [{ to: tc1.id, relation: 'verifies' }] });
+  // QA-5: unanswered question + a passing test (so it's HOLD, not UNKNOWN)
+  const tc5 = store.record({ type: 'test_case', content: { name: 'speed test' }, provenance: { producer: 'human' }, links: [{ to: qa5.id, relation: 'covers' }] });
+  store.record({ type: 'test_run', content: { status: 'passed' }, provenance: { producer: 'human', approvedBy: 'alice' }, links: [{ to: tc5.id, relation: 'verifies' }] });
+  store.record({
+    type: 'finding', sourceRef: 'QA-5',
+    content: { category: 'vague', quote: 'fast', question: 'How fast?', confidence: 'high' },
+    provenance: { producer: 'ai', model: 'm', promptVersion: 'v1' },
+    links: [{ to: qa5.id, relation: 'derived_from' }],
+  });
+  const api = await serve(store, t);
+  const d = await decide(api, { release: 'mixed', changed: ['QA-1', 'QA-5'], action: 'ship_anyway', name: 'Alice', reason: 'Known issues, proceeding anyway.', defects: ['BUG-1'] });
+  assert.equal(d.status, 200, 'decide must succeed');
+  const body = await (await api('/api/overview')).json();
+  assert.ok(body.issues.some((i: any) => i.status === 'Still failing'), 'failing test visible');
+  assert.ok(body.issues.some((i: any) => i.status === 'Question unanswered'), 'unanswered question visible');
+});
+
+test('overview bug status is shown separately from issue status', async (t) => {
+  const store = new TraceStore(':memory:');
+  const qa = store.record({ type: 'requirement', sourceRef: 'QA-2', content: { text: 'Refunds post.' }, provenance: { producer: 'human' } });
+  const tc = store.record({ type: 'test_case', content: { name: 'refund test' }, provenance: { producer: 'human' }, links: [{ to: qa.id, relation: 'covers' }] });
+  store.record({ type: 'test_run', content: { status: 'failed', defect: { key: 'BUG-7', state: 'open' } }, provenance: { producer: 'human', approvedBy: 'priya' }, links: [{ to: tc.id, relation: 'verifies' }] });
+  const api = await serve(store, t);
+  await decide(api, { release: 'bugs', changed: ['QA-2'], action: 'ship_anyway', name: 'Alice', reason: 'Bug is tracked and scheduled.', defects: ['BUG-7'] });
+  const body = await (await api('/api/overview')).json();
+  const issue = body.issues.find((i: any) => i.bug === 'BUG-7');
+  assert.ok(issue, 'bug reference present');
+  assert.equal(issue.bugState, 'open', 'bug state shown');
+  assert.equal(issue.status, 'Still failing', 'issue status separate from bug');
+});
+
+test('overview on empty store returns null release, no crash', async (t) => {
+  const api = await serve(new TraceStore(':memory:'), t);
+  const body = await (await api('/api/overview')).json();
+  assert.equal(body.release, null);
+});
+
+test('release.js renders the shared overview with contents and issues', async (t) => {
+  const store = new TraceStore(':memory:');
+  store.record({ type: 'requirement', sourceRef: 'QA-1', content: { text: 'Tax shown.' }, provenance: { producer: 'human' } });
+  ingestJunit(store, { reports: [{ file: 'r.xml', xml: junit(['QA-1 total has tax', null]) }], runRef: 'ci/1' });
+  const api = await serve(store, t);
+  await decide(api, { release: 'r1', changed: ['QA-1'], action: 'ship', name: 'Alice', reason: 'All passed.' });
+  // Verify release.js is served and has the overview function
+  const releaseJs = await (await api('/release.js')).text();
+  assert.ok(releaseJs.includes('overview'), 'release.js has overview function');
+  assert.ok(releaseJs.includes('contents'), 'release.js uses contents');
+  assert.ok(releaseJs.includes('issues'), 'release.js uses issues');
+});
+
+test('overview placement: overview appears before the artifact list, evidence navigation intact', async (t) => {
+  const store = new TraceStore(':memory:');
+  store.record({ type: 'requirement', sourceRef: 'QA-1', content: { text: 'Tax shown.' }, provenance: { producer: 'human' } });
+  ingestJunit(store, { reports: [{ file: 'r.xml', xml: junit(['QA-1 total has tax', null]) }], runRef: 'ci/1' });
+  const api = await serve(store, t);
+  await decide(api, { release: 'r1', changed: ['QA-1'], action: 'ship', name: 'Alice', reason: 'All passed.' });
+  const app = await (await api('/app.js')).text();
+  // Overview is rendered before filters in listView
+  const overviewPos = app.indexOf('overviewSection(overviewData)');
+  const filtersPos = app.indexOf('filters,', overviewPos);
+  assert.ok(overviewPos < filtersPos, 'overview before filters');
+  // Evidence navigation: chain, detail, audit, readiness, runs all still routed
+  for (const route of ["'#/audit'", "'#/readiness'", "'#/runs'"]) {
+    assert.ok(app.includes(route), `${route} still routed`);
+  }
 });

@@ -74,20 +74,15 @@ function overviewSection(data) {
     : data.decision === 'HOLD' ? 'Needs fixes'
     : 'Not enough information';
 
-  // Deduplicated stories, in order: passed, failed, missing
+  // Contents: complete list from the server, covering all requirements in scope + unmatched refs
   const storyMap = new Map();
-  for (const r of [...(data.passed ?? []), ...(data.failed ?? []), ...(data.missing ?? [])]) {
-    if (!storyMap.has(r.story)) storyMap.set(r.story, r.title || '');
+  for (const c of data.contents ?? []) {
+    if (!storyMap.has(c.story)) storyMap.set(c.story, c.title || '');
   }
 
-  const issues = [
-    ...(data.failed ?? []).map((f) => ({
-      story: f.story,
-      desc: f.what + (f.bug ? ` (bug ${f.bug})` : ''),
-      status: 'Still failing',
-    })),
-    ...(data.missing ?? []).map((m) => ({ story: m.story, desc: m.what, status: 'No evidence' })),
-  ];
+  // Issues: current + historical, with transition statuses; missing checks separate
+  const issues = data.issues ?? [];
+  const missingChecks = data.missing ?? [];
 
   const decisionNote = data.decided
     ? h('p', { className: 'overview-decided' },
@@ -108,6 +103,11 @@ function overviewSection(data) {
       : h('p', { className: 'empty' }, 'No stories in scope.'),
   );
 
+  const issueClass = (status) =>
+    status === 'Still failing' || status === 'Question unanswered' ? 'overview-issue'
+    : status === 'Passed when checked again' || status === 'Question answered' ? 'overview-resolved'
+    : 'overview-issue';
+
   const issuesEl = issues.length
     ? h('details', { className: 'overview-details' },
         h('summary', {}, `Issues found (${issues.length})`),
@@ -115,23 +115,41 @@ function overviewSection(data) {
           issues.map((i) =>
             h('li', {},
               h('strong', {}, i.story),
-              ` — ${i.desc} · `,
-              h('span', { className: 'overview-issue' }, i.status),
+              ` — ${i.desc}`,
+              i.bug ? ` (bug ${i.bug}${i.bugState ? `, ${i.bugState}` : ''})` : '',
+              ' · ',
+              h('span', { className: issueClass(i.status) }, i.status),
+              i.evidenceId ? [' ', h('a', { href: `#/a/${i.evidenceId}`, className: 'overview-evidence' }, 'evidence')] : null,
             ),
           ),
         ),
       )
     : h('p', { className: 'overview-clear' }, 'No issues found.');
 
+  const missingEl = missingChecks.length
+    ? h('details', { className: 'overview-details' },
+        h('summary', {}, `Missing checks (${missingChecks.length})`),
+        h('ul', {},
+          missingChecks.map((m) =>
+            h('li', {},
+              h('strong', {}, m.story),
+              ` — ${m.what}`,
+            ),
+          ),
+        ),
+      )
+    : null;
+
   return h('aside', { className: 'overview' },
     h('div', { className: 'overview-header' },
-      h('span', { className: 'overview-label' }, `Release ${data.release}`),
+      h('span', { className: 'overview-label' }, `Release ${data.release} (latest recorded)`),
       h('span', { className: `overview-quality ${qualityClass}` }, qualityLabel),
     ),
     h('p', { className: 'overview-summary' }, data.summary),
     decisionNote,
     storiesEl,
     issuesEl,
+    missingEl,
   );
 }
 
