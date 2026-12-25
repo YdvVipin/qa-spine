@@ -74,8 +74,15 @@ npx qa-spine demo            # one complete spine to look at, in a throwaway sto
 
 The Inspector is an **instrument for judging whether agent output is any good**, not a
 product dashboard. It is read-only, loopback-only, has no auth and no build step: one HTML
-file, one CSS file, one vanilla-JS module. Six views:
+file, one CSS file, one vanilla-JS module. The home page opens with a **Release Overview**
+so a non-technical user can answer three questions at a glance: where quality stands, what
+is in the release, and what issues were found and their status. Seven views:
 
+- **Release Overview** — plain-English summary of the latest recorded release at the top
+  of the home page: quality today (ready / needs fixes / not enough info), what stories are
+  in the release, and every issue found with its current status (still failing, passed when
+  checked again, question unanswered, question answered). Bug references and evidence links
+  included. Missing checks shown separately. The same overview appears on the Release page.
 - **Artifact list** — everything in the store, newest first, filterable by type, showing
   producer, model and confidence at a glance.
 - **Artifact detail** — for a finding, the quoted text highlighted *inside the original
