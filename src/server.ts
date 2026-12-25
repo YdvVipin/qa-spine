@@ -470,7 +470,7 @@ usage: qa-spine [subcommand]
   export --format csv|html|jsonl
                           traceability matrix (csv, html) or every artifact and edge (jsonl)
   rubric-report [--json]  how often reviewers judged each rubric version's findings good
-  verify                  check the ledger's hash chain — exit 0 intact, 1 tampered, 2 error
+  verify [--json]         check the ledger's hash chain — exit 0 intact, 1 tampered, 2 error
   help                    show this screen
 
 environment:
@@ -961,6 +961,11 @@ export async function main(): Promise<void> {
     case 'verify': {
       // Reads only. A missing store is "could not tell", and opening one here would create
       // an empty store that then verifies clean — the one wrong answer this must not give.
+      const { values: verifyValues } = parseArgs({
+        args: process.argv.slice(3),
+        options: { json: { type: 'boolean' } },
+        allowPositionals: false,
+      });
       if (!existsSync(path)) {
         console.error(`no trace store at ${path} — check QA_SPINE_DB`);
         process.exitCode = 2;
@@ -968,7 +973,25 @@ export async function main(): Promise<void> {
       }
       try {
         const result = new TraceStore(path).verify();
-        console.log(JSON.stringify(result, null, 2));
+        if (verifyValues.json) {
+          console.log(JSON.stringify(result, null, 2));
+        } else {
+          const n = result.problems.length;
+          if (result.ok) {
+            const counts = [
+              result.chained ? `${result.chained} record${result.chained === 1 ? '' : 's'} verified` : '',
+              result.legacy ? `${result.legacy} legacy record${result.legacy === 1 ? '' : 's'} (pre-chain, hashes not checked)` : '',
+            ].filter(Boolean).join(', ');
+            console.log(`Store OK${counts ? ` — ${counts}.` : '.'}`);
+          } else {
+            console.log(`Store integrity check failed — ${n} problem${n === 1 ? '' : 's'} found.`);
+            console.log('');
+            for (const p of result.problems) {
+              console.log(`- ${p.ref}: ${p.problem}`);
+            }
+          }
+          if (result.head) console.log(`Head: ${result.head}`);
+        }
         process.exitCode = result.ok ? 0 : 1;
       } catch (err) {
         console.error(err instanceof Error ? err.message : String(err));

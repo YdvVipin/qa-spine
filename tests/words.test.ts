@@ -53,6 +53,30 @@ test('the brief headline says what was decided in the same words', () => {
   assert.equal(verdictHeadline({ verdict: 'hold', decision: 'SHIP' }).headline, 'Not ready', 'a hold over a shippable release');
 });
 
+test('the gate CLI default output leads with plain English, not raw codes', () => {
+  // HOLD: open finding with a passing test (mirrors the gate.test.ts seed pattern)
+  const s = new TraceStore(':memory:');
+  const req = s.record({ type: 'requirement', sourceRef: 'QA-2', content: { text: 'Payments work.' }, provenance: { producer: 'human' } });
+  s.record({
+    type: 'finding', sourceRef: 'QA-2',
+    content: { category: 'AMB-VAGUE', quote: 'work', question: 'Work how?', confidence: 'high' },
+    provenance: { producer: 'ai', model: 'm', promptVersion: 'v1' },
+    links: [{ to: req.id, relation: 'derived_from' }],
+  });
+  passingTest(s, req.id);
+  const holdOut = renderSummary(runGate(s, { changed: ['QA-2'] }));
+  assert.match(holdOut, /^## qa-spine: Not ready/, 'HOLD leads with Not ready, not the code');
+  assert.doesNotMatch(holdOut.split('\n')[0], /\bHOLD\b/, 'raw HOLD code must not be on the headline');
+
+  // SHIP: passing test, no open findings
+  const s2 = new TraceStore(':memory:');
+  const req2 = s2.record({ type: 'requirement', sourceRef: 'QA-3', content: { text: 'Totals correct.' }, provenance: { producer: 'human' } });
+  passingTest(s2, req2.id);
+  const shipOut = renderSummary(runGate(s2, { changed: ['QA-3'] }));
+  assert.match(shipOut, /^## qa-spine: Ready to ship/, 'SHIP leads with Ready to ship, not the code');
+  assert.doesNotMatch(shipOut.split('\n')[0], /\bSHIP\b/, 'raw SHIP code must not be on the headline');
+});
+
 test('the old words are gone from what people read', () => {
   const files = ['src/gate.ts', 'src/brief.ts', ...readdirSync('src/inspector/ui').map((f) => join('src/inspector/ui', f))];
   for (const f of files) {
