@@ -157,6 +157,26 @@ export function createInspector(store: TraceStore): Server {
         }
       }
 
+      // The Inspector home overview: quality, contents, and issues for the latest decided release.
+      // Returns { release: null } when no verdict has been recorded yet. Never writes to the store.
+      if (req.method === 'GET' && url.pathname === '/api/overview') {
+        const verdicts = store.list('verdict', 500);
+        const latest = verdicts.find((v) => !store.isRetracted(v.id));
+        if (!latest?.sourceRef) return send(200, { release: null });
+        const c = latest.content as Record<string, any>;
+        try {
+          return send(200, releaseView(store, {
+            release: latest.sourceRef,
+            changed: Array.isArray(c.changed) ? c.changed.map(String) : [],
+            commit: typeof c.commit === 'string' && c.commit ? c.commit : undefined,
+            environment: typeof c.environment === 'string' && c.environment ? c.environment : undefined,
+          }));
+        } catch (err) {
+          if (err instanceof ReleaseNotFound || err instanceof GateError) return send(200, { release: null });
+          throw err;
+        }
+      }
+
       if (req.method === 'GET' && url.pathname === '/api/readiness') {
         const changed = url.searchParams.get('changed')?.split(',').map((r) => r.trim()).filter(Boolean);
         return send(200, { rows: requirementStatus(store, changed?.length ? changed : undefined) });

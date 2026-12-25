@@ -53,11 +53,96 @@ function summarise(a) {
   return c.text ?? c.quote ?? c.name ?? c.reason ?? c.verdict ?? c.note ?? JSON.stringify(c);
 }
 
+// ---------------------------------------------------------------- overview
+
+/**
+ * Plain-English Release Overview for the Inspector home. Answers three questions at a glance:
+ * (1) where quality stands, (2) what is in this release, (3) what issues were found.
+ * data is a ReleaseView, or { release: null } when nothing has been decided yet.
+ */
+function overviewSection(data) {
+  if (!data || !data.release) {
+    return h('aside', { className: 'overview overview-empty' },
+      h('p', {}, 'No release has been decided yet. Use the Release page to record a decision.'),
+    );
+  }
+
+  const qualityClass = data.decision === 'SHIP' ? 'overview-ready'
+    : data.decision === 'HOLD' ? 'overview-blocked'
+    : 'overview-unknown';
+  const qualityLabel = data.decision === 'SHIP' ? 'Ready to ship'
+    : data.decision === 'HOLD' ? 'Needs fixes'
+    : 'Not enough information';
+
+  // Deduplicated stories, in order: passed, failed, missing
+  const storyMap = new Map();
+  for (const r of [...(data.passed ?? []), ...(data.failed ?? []), ...(data.missing ?? [])]) {
+    if (!storyMap.has(r.story)) storyMap.set(r.story, r.title || '');
+  }
+
+  const issues = [
+    ...(data.failed ?? []).map((f) => ({
+      story: f.story,
+      desc: f.what + (f.bug ? ` (bug ${f.bug})` : ''),
+      status: 'Still failing',
+    })),
+    ...(data.missing ?? []).map((m) => ({ story: m.story, desc: m.what, status: 'No evidence' })),
+  ];
+
+  const decisionNote = data.decided
+    ? h('p', { className: 'overview-decided' },
+        `Recorded decision (${new Date(data.decided.when).toLocaleDateString()}): ${data.decided.headline}`,
+        data.decided.changedSince
+          ? ` · ${data.decided.changedSince} result${data.decided.changedSince === 1 ? '' : 's'} changed since`
+          : ' · nothing changed since')
+    : null;
+
+  const storiesEl = h('details', { className: 'overview-details' },
+    h('summary', {}, `What's in this release (${storyMap.size} ${storyMap.size === 1 ? 'story' : 'stories'})`),
+    storyMap.size
+      ? h('ul', {},
+          [...storyMap.entries()].map(([story, title]) =>
+            h('li', {}, h('strong', {}, story), title ? ` — ${title}` : ''),
+          ),
+        )
+      : h('p', { className: 'empty' }, 'No stories in scope.'),
+  );
+
+  const issuesEl = issues.length
+    ? h('details', { className: 'overview-details' },
+        h('summary', {}, `Issues found (${issues.length})`),
+        h('ul', {},
+          issues.map((i) =>
+            h('li', {},
+              h('strong', {}, i.story),
+              ` — ${i.desc} · `,
+              h('span', { className: 'overview-issue' }, i.status),
+            ),
+          ),
+        ),
+      )
+    : h('p', { className: 'overview-clear' }, 'No issues found.');
+
+  return h('aside', { className: 'overview' },
+    h('div', { className: 'overview-header' },
+      h('span', { className: 'overview-label' }, `Release ${data.release}`),
+      h('span', { className: `overview-quality ${qualityClass}` }, qualityLabel),
+    ),
+    h('p', { className: 'overview-summary' }, data.summary),
+    decisionNote,
+    storiesEl,
+    issuesEl,
+  );
+}
+
 // ---------------------------------------------------------------- list view
 
 async function listView(type, showRetracted) {
   const params = new URLSearchParams({ ...(type ? { type } : {}), ...(showRetracted ? { retracted: '1' } : {}) });
-  const { artifacts } = await get('/api/artifacts' + (params.size ? `?${params}` : ''));
+  const [{ artifacts }, overviewData] = await Promise.all([
+    get('/api/artifacts' + (params.size ? `?${params}` : '')),
+    get('/api/overview').catch(() => ({ release: null })),
+  ]);
   crumbs.replaceChildren(`${artifacts.length} artifact${artifacts.length === 1 ? '' : 's'}`);
 
   const hashFor = (t, withdrawn) => {
@@ -83,6 +168,7 @@ async function listView(type, showRetracted) {
 
   if (!artifacts.length) {
     return view.replaceChildren(
+      overviewSection(overviewData),
       filters,
       h('p', { className: 'empty' }, 'Nothing in the trace store yet.'),
     );
@@ -103,6 +189,7 @@ async function listView(type, showRetracted) {
   );
 
   view.replaceChildren(
+    overviewSection(overviewData),
     filters,
     h(
       'table',

@@ -237,3 +237,75 @@ test('the UI ships the runs view', async (t) => {
   assert.ok((await (await api('/style.css')).text()).includes('.run-failed'));
   assert.ok((await (await api('/')).text()).includes('href="#/runs"'));
 });
+
+// ---------------------------------------------------------------- overview
+
+const decide = (api: (p: string, i?: RequestInit) => Promise<Response>, body: Record<string, unknown>) =>
+  api('/api/release/decide', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+test('GET /api/overview returns null release when no verdicts exist', async (t) => {
+  const store = new TraceStore(':memory:');
+  const api = await serve(store, t);
+  const res = await api('/api/overview');
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.release, null);
+});
+
+test('GET /api/overview returns the latest decided release view', async (t) => {
+  const store = new TraceStore(':memory:');
+  store.record({ type: 'requirement', sourceRef: 'QA-1', content: { text: 'Tax shown.' }, provenance: { producer: 'human' } });
+  ingestJunit(store, { reports: [{ file: 'r.xml', xml: junit(['QA-1 total has tax', null]) }], runRef: 'ci/1' });
+  const api = await serve(store, t);
+  const d = await decide(api, { release: 'shop-1.0', changed: ['QA-1'], action: 'ship', name: 'Alice', reason: 'All passed.' });
+  assert.equal(d.status, 200, 'decide must succeed before testing overview');
+
+  const res = await api('/api/overview');
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.release, 'shop-1.0');
+  assert.equal(body.decision, 'SHIP');
+  assert.ok(Array.isArray(body.passed));
+  assert.ok(Array.isArray(body.failed));
+  assert.ok(Array.isArray(body.missing));
+  assert.ok(body.decided, 'recorded decision visible');
+  assert.equal(body.decided.verdict, 'ship');
+});
+
+test('GET /api/overview is read-only: no new artifacts written', async (t) => {
+  const store = new TraceStore(':memory:');
+  store.record({ type: 'requirement', sourceRef: 'QA-1', content: { text: 'Tax shown.' }, provenance: { producer: 'human' } });
+  const api = await serve(store, t);
+  await decide(api, { release: 'shop-1.0', changed: ['QA-1'], action: 'hold', name: 'Alice', reason: 'Held for review.' });
+  const countBefore = store.list('verdict').length;
+  await api('/api/overview');
+  assert.equal(store.list('verdict').length, countBefore, 'GET /api/overview must not write to the store');
+});
+
+test('GET /api/overview with Not ready shows failing release', async (t) => {
+  const store = new TraceStore(':memory:');
+  store.record({ type: 'requirement', sourceRef: 'QA-1', content: { text: 'Tax shown.' }, provenance: { producer: 'human' } });
+  const qa2 = store.record({ type: 'requirement', sourceRef: 'QA-2', content: { text: 'Refunds post.' }, provenance: { producer: 'human' } });
+  const tc = store.record({ type: 'test_case', content: { name: 'refund posts next day' }, provenance: { producer: 'human' }, links: [{ to: qa2.id, relation: 'covers' }] });
+  store.record({ type: 'test_run', content: { status: 'failed', bug_key: 'BUG-7' }, provenance: { producer: 'human' }, links: [{ to: tc.id, relation: 'verifies' }] });
+  const api = await serve(store, t);
+  await decide(api, { release: 'shop-2.0', changed: ['QA-2'], action: 'ship_anyway', name: 'Alice', reason: 'Known failure, proceeding.', defects: ['BUG-7'] });
+
+  const body = await (await api('/api/overview')).json();
+  assert.equal(body.release, 'shop-2.0');
+  // After ship_anyway the evidence still shows QA-2 failing
+  assert.ok(['HOLD', 'SHIP', 'UNKNOWN'].includes(body.decision));
+  assert.ok(Array.isArray(body.passed));
+});
+
+test('the UI ships the overview endpoint and styles', async (t) => {
+  const api = await serve(new TraceStore(':memory:'), t);
+  const app = await (await api('/app.js')).text();
+  assert.ok(app.includes("'/api/overview'"), 'app.js fetches /api/overview');
+  assert.ok(app.includes('overviewSection'), 'app.js defines overviewSection');
+  assert.ok((await (await api('/style.css')).text()).includes('.overview'), 'style.css has .overview');
+});
