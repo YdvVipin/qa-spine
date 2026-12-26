@@ -86,3 +86,25 @@ test('the old words are gone from what people read', () => {
     }
   }
 });
+
+
+test('gate details for requirements without a source reference lead with the plain sentence, id in brackets', () => {
+  const s = new TraceStore(':memory:');
+  const req = s.record({ type: 'requirement', sourceRef: 'QA-9', content: { text: 'Totals are right.' }, provenance: { producer: 'human' } });
+  const base = runGate(s, { changed: ['QA-9'] });
+
+  const untested = renderSummary({
+    ...base,
+    untested: [{ requirementId: 'req_no_ref_1', sourceRef: null }, { requirementId: 'req_with_ref', sourceRef: 'QA-9' }],
+  });
+  assert.ok(untested.includes(`- ${REASON_WORDS.NO_TEST} [req_no_ref_1]`), untested);
+  assert.ok(!untested.includes('- req_no_ref_1'), 'bare requirement id must not lead the line');
+  assert.ok(untested.includes('- QA-9'), 'a requirement with a source reference still shows that reference');
+
+  const suspect = renderSummary({
+    ...base,
+    suspect: [{ requirementId: 'req_no_ref_2', sourceRef: null, previousIds: [] }],
+  });
+  assert.ok(suspect.includes(`- ${REASON_WORDS.STALE_AUDIT} [req_no_ref_2]`), suspect);
+  assert.ok(!suspect.includes('- req_no_ref_2'), 'bare requirement id must not lead the line');
+});
