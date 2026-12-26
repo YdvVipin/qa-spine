@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
-import { DECISION_WORDS } from './words.ts';
+import { DECISION_WORDS, REASON_WORDS } from './words.ts';
 import type { TraceStore } from './trace/store.ts';
 import {
   assessReleaseRisk,
@@ -417,14 +417,14 @@ export function renderSummary(r: GateResult): string {
       `**${n} requirement${n === 1 ? '' : 's'} changed since ${n === 1 ? 'it was' : 'they were'} last audited**` +
         (r.suspectBlocking ? ' — re-audit to clear; an override does not' : '') + ':',
     );
-    for (const s of r.suspect) lines.push(bullet(s.sourceRef ?? s.requirementId));
+    for (const s of r.suspect) lines.push(bullet(s.sourceRef ?? `${REASON_WORDS.STALE_AUDIT} [${s.requirementId}]`));
     lines.push('');
   }
 
   if (r.untested.length) {
     const n = r.untested.length;
     lines.push(`**${n} changed requirement${n === 1 ? ' has' : 's have'} no tests** — add a test to clear; an override does not:`);
-    for (const u of r.untested) lines.push(bullet(u.sourceRef ?? u.requirementId));
+    for (const u of r.untested) lines.push(bullet(u.sourceRef ?? `${REASON_WORDS.NO_TEST} [${u.requirementId}]`));
     lines.push('');
   }
 
